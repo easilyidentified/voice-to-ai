@@ -43,6 +43,12 @@ class SettingsActivity : Activity() {
             addView(appList)
             heading("4. 음성 인식")
             addView(speechInfo)
+            addView(button("음성 인식 기록 복사") {
+                val log = Store(context).speechLog
+                if (log != null) copyText(log)
+                Toast.makeText(context, if (log != null) "복사했습니다" else "아직 기록이 없습니다. 버튼으로 한 번 말한 뒤 다시 누르세요.", Toast.LENGTH_SHORT).show()
+            }, wide(dp(8)))
+            addView(label("말이 빠지는 문제를 찾을 때 씁니다. 마지막 사용의 순서, 시간, 글자 수, 오류 번호와 기종만 들어 있고 말한 내용은 없습니다. 복사하기 전에는 휴대폰에만 있습니다.", 14f, R.color.text_dim))
             heading("5. 말한 기록")
             addView(label("최근 ${HISTORY_LIMIT}개를 이 휴대폰에만 저장합니다. 취소한 말도 남습니다. 클립보드 내용은 저장하지 않습니다."))
             addView(button("기록 보기") { startActivity(Intent(context, HistoryActivity::class.java)) }, wide(dp(4)))
@@ -103,7 +109,7 @@ class SettingsActivity : Activity() {
         ButtonService.update(this)
         @Suppress("UseSwitchCompatOrMaterialCode") // no AppCompat in this app
         val switch = Switch(this).apply {
-            text = "떠 있는 버튼 켜기"
+            text = "가장자리 버튼 켜기"
             textSize = 18f
             minHeight = dp(56)
             isEnabled = mic && overlay
@@ -114,6 +120,19 @@ class SettingsActivity : Activity() {
             }
         }
         setup.addView(switch, wide(dp(12)))
+        @Suppress("UseSwitchCompatOrMaterialCode")
+        val inset = Switch(this).apply {
+            text = "선을 조금 안쪽에 두기"
+            textSize = 16f
+            minHeight = dp(56)
+            isChecked = store.lineInset
+            setOnCheckedChangeListener { _, on ->
+                store.lineInset = on
+                ButtonService.instance?.applyPlace()
+            }
+        }
+        setup.addView(inset, wide())
+        setup.addView(label("버튼을 밀 때 '뒤로 가기'가 함께 눌리면 켜세요. 겹침이 감지되면 저절로 켜집니다.", 14f, R.color.text_dim))
         if (!switch.isEnabled) setup.addView(label("①과 ②를 허용하면 켤 수 있습니다.", 14f, R.color.text_dim))
         else setup.addView(label("휴대폰을 다시 켠 뒤에는 이 앱을 한 번 열어 주세요.", 14f, R.color.text_dim))
     }
@@ -134,7 +153,7 @@ class SettingsActivity : Activity() {
             showApps(tag)
         }
         appList.removeAllViews()
-        appList.addView(label("말하기 창에 이 순서로 나옵니다. 최대 ${MAX_APPS}개.", 14f, R.color.text_dim))
+        appList.addView(label("말하기 창에 이 순서로 나옵니다. 최대 ${Fan.MAX_APPS}개.", 14f, R.color.text_dim))
         if (chosen.isEmpty()) appList.addView(label("아직 고른 앱이 없습니다. 아래에서 추가하세요."), wide(dp(8)))
         chosen.forEachIndexed { i, app ->
             val row = appRow(app)
@@ -150,7 +169,7 @@ class SettingsActivity : Activity() {
         for (app in installed.filter { it.packageName !in names }) {
             val row = appRow(app)
             row.addView(small("추가", "${app.label} 추가", true) {
-                if (chosen.size >= MAX_APPS) Toast.makeText(this, "최대 ${MAX_APPS}개까지 고를 수 있습니다", Toast.LENGTH_SHORT).show()
+                if (chosen.size >= Fan.MAX_APPS) Toast.makeText(this, "최대 ${Fan.MAX_APPS}개까지 고를 수 있습니다", Toast.LENGTH_SHORT).show()
                 else save(chosen + app, "${app.packageName}/remove")
             }.apply { tag = "${app.packageName}/add" })
             appList.addView(row, wide())
@@ -201,13 +220,15 @@ class SettingsActivity : Activity() {
     }
 
     private companion object {
-        const val HOW_TO = """• 누르고 말하기: 버튼을 누른 채 짧은 진동이 오면 말하세요. 손가락을 떼지 말고 AI 앱 아이콘까지 밀어서 떼면 그 앱이 열립니다. 빈 곳에서 떼면 취소됩니다.
+        const val HOW_TO = """• 평소에는 화면 오른쪽 끝에 가는 선만 보입니다.
 
-• 짧게 누르기: 창이 열린 채로 있습니다. 손을 떼고 말한 뒤 글을 고치고 앱 아이콘을 누르세요.
+• 누른 채 말하기: 선을 누르면 바로 듣기 시작합니다. 손을 떼지 말고 원하는 AI 쪽으로 조금만 움직여 떼면 그 앱이 열립니다. 아이콘까지 가지 않아도 됩니다. 제자리로 돌아오거나 멀리 벗어나서 떼면 취소됩니다.
 
-• 버튼 옮기기: 버튼에 손을 대자마자 바로 미세요. 진동이 온 뒤에 밀면 옮겨지지 않고 말하기가 됩니다.
+• 짧게 누르기: 화면이 열린 채로 있습니다. 손을 떼고 말한 뒤 글을 고치고 아이콘을 누르세요. 빈 곳을 누르면 닫힙니다.
 
-• 클립보드: 평소에는 보내지 않습니다. 상자를 누르거나, 누른 채 상자 위에 잠깐 머물면 켜지고 꺼집니다.
+• 버튼 옮기기: 짧게 눌러 화면을 연 다음, 보라색 동그라미를 위아래나 반대쪽 끝으로 끌어 놓으세요. 평소의 선은 끌어도 옮겨지지 않습니다.
+
+• 클립보드: 켜기 전에는 보내지 않습니다. '클립보드의 … 함께 보내기'를 누르거나, 누른 채 그 점 위로 지나가면 켜지고 꺼집니다.
 
 • 전송은 AI 앱에서 직접 누르세요. 이 앱은 대신 누르지 않습니다."""
     }

@@ -19,7 +19,7 @@ import kotlin.concurrent.thread
  * which does not count as reading the clipboard. Works only while the panel has focus.
  */
 class ClipboardBox(private val context: Context, private val onChange: () -> Unit) {
-    enum class Kind(val label: String) { TEXT("글"), IMAGE("이미지"), NONE("없음") }
+    enum class Kind { TEXT, IMAGE, NONE }
 
     var kind = Kind.NONE
         private set

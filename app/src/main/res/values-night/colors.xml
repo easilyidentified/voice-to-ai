@@ -1,10 +1,9 @@
 <resources>
-    <color name="accent">#9DC1FF</color>
-    <color name="card">#1D2026</color>
-    <color name="box">#2B2F37</color>
-    <color name="box_on">#24406B</color>
-    <color name="text">#ECEEF2</color>
-    <color name="text_dim">#B4B9C4</color>
-    <color name="error">#FFB4AB</color>
+    <color name="ground">#1E1E1E</color>
+    <color name="text">#DADADA</color>
+    <color name="text_dim">#9A9A9A</color>
+    <color name="node">#B3B3B3</color>
+    <color name="line">#3D3D3D</color>
+    <color name="accent">#A68AF9</color>
     <bool name="light_bars">false</bool>
 </resources>

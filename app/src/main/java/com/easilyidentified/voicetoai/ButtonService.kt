@@ -10,20 +10,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
-import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -36,16 +37,16 @@ class ButtonService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var windows: WindowManager
     private lateinit var gesture: PressGesture
-    private var button: ImageView? = null
+    private var button: LineView? = null
     private var copyOffer: TextView? = null
-    private val place = overlayParams(Gravity.TOP or Gravity.START)
+    private val place = overlayParams(Gravity.TOP)
 
     override fun onBind(intent: Intent?) = null
 
     override fun onCreate() {
         super.onCreate()
         windows = getSystemService(WindowManager::class.java)
-        gesture = PressGesture(slop = dp(20).toFloat())
+        gesture = PressGesture(slop = dp(24).toFloat())
         if (Settings.canDrawOverlays(this)) addButton()
         instance = this
     }
@@ -66,12 +67,15 @@ class ButtonService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        button?.let { applySavedPlace(); windows.updateViewLayout(it, place) }
+        applyPlace()
     }
 
-    /** Hidden while the panel is used hands-free, so that it does not cover the panel. */
-    fun setButtonVisible(visible: Boolean) {
-        button?.visibility = if (visible) View.VISIBLE else View.GONE
+    /** The window must stay while the finger that opened the panel is down, or the touch would end. */
+    fun setLine(drawn: Boolean, touchable: Boolean) {
+        button?.run {
+            line = drawn
+            visibility = if (touchable) View.VISIBLE else View.GONE
+        }
     }
 
     private fun showNotification() {
@@ -94,104 +98,99 @@ class ButtonService : Service() {
     }
 
     private fun addButton() {
-        val view = ImageView(this).apply {
-            setImageResource(R.drawable.ic_mic)
-            setBackgroundResource(R.drawable.bg_button)
-            scaleType = ImageView.ScaleType.CENTER
+        val view = LineView(this).apply {
             contentDescription = "말하기 버튼. 두 번 탭하면 말하기 창이 열립니다"
             setOnClickListener { openPanel(hold = false) }
             setOnTouchListener(::onTouch)
-            // At the screen edge the back gesture would otherwise take the touch.
-            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                v.systemGestureExclusionRects = listOf(Rect(0, 0, v.width, v.height))
-            }
         }
-        place.width = dp(SIZE_DP)
-        place.height = dp(SIZE_DP)
-        applySavedPlace()
+        place.width = dp(TOUCH_WIDTH_DP)
+        place.height = dp(TOUCH_HEIGHT_DP)
+        // Height counts from the top of the screen, as in the panel. Bars at the sides are avoided.
+        if (Build.VERSION.SDK_INT >= 30) place.fitInsetsSides = WindowInsets.Side.LEFT or WindowInsets.Side.RIGHT
+        else place.flags = place.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        fillPlace()
         windows.addView(view, place)
         button = view
     }
 
-    private fun freeWidth() = (resources.displayMetrics.widthPixels - dp(SIZE_DP)).coerceAtLeast(1)
-    private fun freeHeight() = (resources.displayMetrics.heightPixels - dp(SIZE_DP)).coerceAtLeast(1)
+    fun applyPlace() {
+        fillPlace()
+        button?.let { it.invalidate(); windows.updateViewLayout(it, place) }
+    }
 
-    private fun applySavedPlace() {
+    private fun screenHeight() =
+        if (Build.VERSION.SDK_INT >= 30) windows.maximumWindowMetrics.bounds.height() else resources.displayMetrics.heightPixels
+
+    private fun fillPlace() {
         val store = Store(this)
-        place.x = (store.buttonX * freeWidth()).toInt()
-        place.y = (store.buttonY * freeHeight()).toInt()
+        val density = resources.displayMetrics.density
+        val screen = screenHeight() / density
+        val center = (store.buttonY * screen).coerceIn(Fan.heights(screen)) * density
+        PanelLink.onLeft = store.buttonOnLeft
+        PanelLink.centerY = center
+        place.gravity = Gravity.TOP or if (store.buttonOnLeft) Gravity.LEFT else Gravity.RIGHT // the edge itself, not start or end
+        place.x = if (store.lineInset) gestureZone(store.buttonOnLeft) else 0
+        place.y = (center - place.height / 2f).toInt()
     }
 
-    private var grabX = 0f
-    private var grabY = 0f
-    private val holdTimer = Runnable {
-        gesture.holdElapsed(SystemClock.uptimeMillis())
-        openIfHeld()
+    /** Width of the strip at the edge where the back gesture starts. */
+    private fun gestureZone(left: Boolean): Int {
+        val zone = if (Build.VERSION.SDK_INT >= 30) {
+            windows.maximumWindowMetrics.windowInsets.getInsets(WindowInsets.Type.systemGestures()).run { if (left) this.left else right }
+        } else 0
+        return zone.coerceIn(dp(24), dp(48))
     }
 
-    @SuppressLint("ClickableViewAccessibility") // performClick is called for the tap outcome
+    @SuppressLint("ClickableViewAccessibility") // performClick is called for a short tap
     private fun onTouch(view: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (PanelLink.panel != null) return true
-                PanelLink.holding = false
                 gesture.down(e.rawX, e.rawY, e.eventTime)
-                grabX = e.rawX - place.x
-                grabY = e.rawY - place.y
-                handler.postDelayed(holdTimer, gesture.openMs)
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                openPanel(hold = true)
             }
-            MotionEvent.ACTION_MOVE -> {
-                val before = gesture.state
-                gesture.move(e.rawX, e.rawY, e.eventTime)
-                openIfHeld()
-                if (gesture.state == PressGesture.State.MOVING) {
-                    if (before != gesture.state) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    place.x = (e.rawX - grabX).toInt().coerceIn(0, freeWidth())
-                    place.y = (e.rawY - grabY).toInt().coerceIn(0, freeHeight())
-                    windows.updateViewLayout(view, place)
-                } else if (gesture.slid) {
-                    PanelLink.panel?.hover(e.rawX, e.rawY)
-                }
+            MotionEvent.ACTION_MOVE -> if (gesture.pressed) {
+                gesture.move(e.rawX, e.rawY)
+                PanelLink.panel?.finger(e.rawX, e.rawY, gesture.slid)
             }
-            MotionEvent.ACTION_UP -> {
-                val target = if (gesture.slid) PanelLink.panel?.hover(e.rawX, e.rawY) else null
-                end(view, gesture.up(target ?: Target.EMPTY, e.eventTime))
+            MotionEvent.ACTION_UP -> if (gesture.pressed) {
+                gesture.move(e.rawX, e.rawY)
+                val target = PanelLink.panel?.finger(e.rawX, e.rawY, gesture.slid)
+                end(gesture.up(target ?: Target.EMPTY, e.eventTime), view)
             }
-            MotionEvent.ACTION_CANCEL -> end(view, gesture.aborted())
+            MotionEvent.ACTION_CANCEL -> {
+                if (gesture.pressed && e.eventTime - e.downTime < BACK_GESTURE_MS) moveLineIn()
+                end(gesture.aborted(), view)
+            }
         }
         return true
     }
 
-    private fun openIfHeld() {
-        if (gesture.state != PressGesture.State.PANEL || PanelLink.holding) return
-        button?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        openPanel(hold = true)
+    /**
+     * The line asks the system to leave its touches alone. Android's own code honours that for overlays,
+     * but the documentation does not promise it. If a touch is taken anyway, the line gives way for good.
+     */
+    private fun moveLineIn() {
+        val store = Store(this)
+        if (store.lineInset) return
+        store.lineInset = true
+        applyPlace()
+        Toast.makeText(this, "뒤로 가기와 겹쳐서 선을 조금 안쪽으로 옮겼습니다", Toast.LENGTH_LONG).show()
     }
 
-    private fun end(view: View, outcome: Outcome) {
-        handler.removeCallbacks(holdTimer)
+    private fun end(outcome: Outcome, view: View) {
+        if (outcome == Outcome.NONE) return
         val wasOpened = PanelLink.holding
         PanelLink.holding = false
-        when (outcome) {
-            Outcome.MOVED -> Store(this).run {
-                buttonX = place.x.toFloat() / freeWidth()
-                buttonY = place.y.toFloat() / freeHeight()
-            }
-            Outcome.NONE -> Unit
-            Outcome.OPEN_TAP -> if (wasOpened) PanelLink.panel?.release(outcome) else view.performClick()
-            Outcome.SEND, Outcome.CANCEL -> {
-                // The panel may still be starting. It closes itself when it finds this flag.
-                PanelLink.cancelled = outcome == Outcome.CANCEL
-                PanelLink.panel?.release(outcome)
-            }
-        }
+        // The panel may still be starting. It closes itself when it finds this flag.
+        PanelLink.cancelled = outcome == Outcome.CANCEL
+        if (PanelLink.panel == null && !wasOpened && outcome == Outcome.TAP_MODE) view.performClick()
+        else PanelLink.panel?.release(outcome)
     }
 
     private fun openPanel(hold: Boolean) {
         if (PanelLink.panel != null) return
-        val at = IntArray(2).also { button?.getLocationOnScreen(it) }
-        PanelLink.buttonTop = at[1]
-        PanelLink.buttonBottom = at[1] + dp(SIZE_DP)
         PanelLink.holding = hold
         PanelLink.cancelled = false
         startActivity(
@@ -204,8 +203,7 @@ class ButtonService : Service() {
     fun offerCopy(speech: String) {
         removeCopyOffer()
         val view = label("글이 안 보이면 여기를 눌러 '글 복사'", 15f).apply {
-            setBackgroundResource(R.drawable.bg_card)
-            elevation = dp(6).toFloat()
+            setBackgroundResource(R.drawable.bg_offer)
             gravity = Gravity.CENTER
             minHeight = dp(52)
             setPadding(dp(20), dp(8), dp(20), dp(8))
@@ -239,7 +237,9 @@ class ButtonService : Service() {
     ).apply { gravity = where }
 
     companion object {
-        private const val SIZE_DP = 60
+        private const val TOUCH_WIDTH_DP = 40
+        private const val TOUCH_HEIGHT_DP = 76 // of the 200dp per edge that Android lets apps reserve
+        private const val BACK_GESTURE_MS = 1000
 
         @SuppressLint("StaticFieldLeak") // cleared in onDestroy
         var instance: ButtonService? = null
@@ -259,6 +259,32 @@ object PanelLink {
     var panel: PanelActivity? = null
     var holding = false
     var cancelled = false
-    var buttonTop = 0
-    var buttonBottom = 0
+    var onLeft = false
+
+    /** Centre of the line, in pixels from the top of the screen. */
+    var centerY = 0f
+}
+
+/** All that is left of the button at rest: a thin, faint line at the screen edge. */
+private class LineView(context: Context) : View(context) {
+    var line = true
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        systemGestureExclusionRects = listOf(Rect(0, 0, width, height))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (!line) return
+        paint.color = withAlpha(context.getColor(R.color.node), .45f)
+        val near = dp(1).toFloat()
+        val far = near + dp(4)
+        val half = dp(26)
+        val x = if (PanelLink.onLeft) near to far else width - far to width - near
+        canvas.drawRoundRect(x.first, height / 2f - half, x.second, height / 2f + half, dp(2).toFloat(), dp(2).toFloat(), paint)
+    }
 }

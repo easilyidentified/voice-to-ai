@@ -1,12 +1,10 @@
 <resources>
-    <color name="accent_solid">#1F5FBF</color>
-    <color name="accent">#1F5FBF</color>
-    <color name="card">#FFFFFF</color>
-    <color name="box">#EEF1F6</color>
-    <color name="box_on">#D3E3FC</color>
-    <color name="text">#1A1C20</color>
-    <color name="text_dim">#50555F</color>
-    <color name="error">#B3261E</color>
-    <color name="scrim">#66000000</color>
+    <color name="ground">#F6F6F6</color>
+    <color name="text">#222222</color>
+    <color name="text_dim">#6B6B6B</color>
+    <color name="node">#5C5C5C</color>
+    <color name="line">#D0D0D0</color>
+    <color name="accent">#7051E0</color>
+    <color name="accent_solid">#7051E0</color>
     <bool name="light_bars">true</bool>
 </resources>

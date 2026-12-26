@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -25,8 +26,10 @@ fun canUseOnDevice(context: Context) = Build.VERSION.SDK_INT >= 31 &&
 class Dictation(
     private val context: Context,
     private val transcript: Transcript,
+    private val log: SpeechLog,
     private val holding: () -> Boolean,
     private val onReady: () -> Unit,
+    private val onLevel: (Float) -> Unit,
     private val onChange: () -> Unit,
 ) {
     enum class Status { STARTING, LISTENING, OFF, FINISHING }
@@ -40,6 +43,8 @@ class Dictation(
 
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    internal var listener: RecognitionListener? = null // for tests
+        private set
     private var session = 0
     private var active = false
     private var silentRuns = 0
@@ -58,6 +63,7 @@ class Dictation(
 
     /** Stops at once and keeps what was heard so far. */
     fun pause() {
+        log.add("pause")
         end()
         status = Status.OFF
         onChange()
@@ -65,6 +71,7 @@ class Dictation(
 
     /** Waits for the last words, but never longer than [FINAL_LIMIT_MS]. */
     fun finish(done: () -> Unit) {
+        log.add("finish", transcript.text, if (active) "waiting" else "idle")
         if (!active) {
             end()
             status = Status.OFF
@@ -95,6 +102,7 @@ class Dictation(
     }
 
     private fun complete() {
+        log.add("complete", transcript.text)
         end()
         status = Status.OFF
         finished.also { finished = null }?.invoke()
@@ -108,8 +116,9 @@ class Dictation(
         val r = recognizer ?: create().also { recognizer = it }
         status = Status.STARTING
         active = true
-        r.setRecognitionListener(Listener(++session))
+        r.setRecognitionListener(Listener(++session).also { listener = it })
         r.startListening(koreanSpeechIntent())
+        log.add("startListening", note = if (onDevice) "on-device" else "default")
         onChange()
     }
 
@@ -136,7 +145,7 @@ class Dictation(
     }
 
     private fun segmentEnded(final: String?) {
-        transcript.commit(final)
+        log.add("commit", final.orEmpty(), transcript.commit(final) + " total=${transcript.text.length}")
         active = false
         if (status == Status.FINISHING) return complete()
         if (final.isNullOrBlank() && !heardInSegment) silentRuns++ else silentRuns = 0
@@ -145,6 +154,7 @@ class Dictation(
     }
 
     private fun failed(code: Int) {
+        log.add("onError", note = "code=$code")
         if (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
             return segmentEnded(null)
         }
@@ -179,6 +189,7 @@ class Dictation(
         init { heardInSegment = false }
 
         override fun onReadyForSpeech(params: Bundle?) {
+            log.add("onReadyForSpeech")
             if (!current() || status != Status.STARTING) return
             status = Status.LISTENING
             onReady()
@@ -188,22 +199,41 @@ class Dictation(
         override fun onPartialResults(results: Bundle?) {
             if (!current()) return
             val text = results.best()
-            if (text.isNullOrBlank()) return
+            if (text.isNullOrBlank()) return log.add("onPartialResults", "")
             heardInSegment = true
             heardAnything = true
             failures = 0
-            transcript.partial(text)
+            log.add("onPartialResults", text, transcript.partial(text, SystemClock.uptimeMillis()))
             onChange()
         }
 
         override fun onResults(results: Bundle?) {
             if (!current()) return
             val text = results.best()
+            log.add("onResults", text.orEmpty())
             if (!text.isNullOrBlank()) {
                 heardAnything = true
                 failures = 0
             }
             segmentEnded(text)
+        }
+
+        // Only recognisers that split a session into segments by themselves call these two.
+
+        override fun onSegmentResults(segmentResults: Bundle) {
+            if (!current()) return
+            val text = segmentResults.best()
+            log.add("onSegmentResults", text.orEmpty(), transcript.commit(text))
+            if (!text.isNullOrBlank()) {
+                heardInSegment = true
+                heardAnything = true
+                failures = 0
+            }
+            onChange()
+        }
+
+        override fun onEndOfSegmentedSession() {
+            if (current()) segmentEnded(null)
         }
 
         override fun onError(error: Int) {
@@ -212,10 +242,14 @@ class Dictation(
 
         private fun Bundle?.best() = this?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
 
-        override fun onBeginningOfSpeech() = Unit
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onBeginningOfSpeech() = log.add("onBeginningOfSpeech")
+        /** The scale is not specified. Common recognisers report about -2 to 10. */
+        override fun onRmsChanged(rmsdB: Float) {
+            if (current()) onLevel((rmsdB + 2) / 12)
+        }
+
         override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() = Unit
+        override fun onEndOfSpeech() = log.add("onEndOfSpeech")
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
     }
 

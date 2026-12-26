@@ -2,23 +2,20 @@ package com.easilyidentified.voicetoai
 
 import kotlin.math.hypot
 
-enum class Target { APP, CLIPBOARD, CANCEL, EMPTY }
+enum class Target { APP, CLIPBOARD, EMPTY }
 
-enum class Outcome { NONE, MOVED, OPEN_TAP, SEND, CANCEL }
+enum class Outcome { NONE, TAP_MODE, SEND, CANCEL }
 
 /**
- * Decides what one touch on the floating button means. Times are in ms, distances in px.
- *
- * Slid away before [openMs]: the button is being moved. Still in place at [openMs]: the panel opens.
- * Released before [tapMs] without sliding: tap mode. Otherwise the release point decides.
+ * Decides what one touch on the edge line means. The panel opens as soon as the finger goes down.
+ * Released before [tapMs] without sliding: the panel stays open for hands-free use (tap mode).
+ * Otherwise the release point decides. Times are in ms, distances in px.
  */
-class PressGesture(private val slop: Float, val openMs: Long = 200, private val tapMs: Long = 450) {
-    enum class State { IDLE, PENDING, MOVING, PANEL }
-
-    var state = State.IDLE
+class PressGesture(private val slop: Float, private val tapMs: Long = 350) {
+    var pressed = false
         private set
 
-    /** Targets count only after the finger left its starting point, which may lie on top of an icon. */
+    /** Nothing can be chosen before the finger has really moved, wherever on the line it started. */
     var slid = false
         private set
 
@@ -27,52 +24,36 @@ class PressGesture(private val slop: Float, val openMs: Long = 200, private val 
     private var downAt = 0L
 
     fun down(x: Float, y: Float, time: Long) {
-        state = State.PENDING
+        pressed = true
         slid = false
         downX = x
         downY = y
         downAt = time
     }
 
-    fun move(x: Float, y: Float, time: Long) {
-        holdElapsed(time)
-        if (hypot(x - downX, y - downY) <= slop) return
-        if (state == State.PENDING) state = State.MOVING
-        if (state == State.PANEL) slid = true
-    }
-
-    fun holdElapsed(time: Long) {
-        if (state == State.PENDING && time - downAt >= openMs) state = State.PANEL
+    fun move(x: Float, y: Float) {
+        if (pressed && hypot(x - downX, y - downY) > slop) slid = true
     }
 
     fun up(target: Target, time: Long): Outcome {
-        val ended = state
+        if (!pressed) return Outcome.NONE
         val chose = slid
-        state = State.IDLE
+        pressed = false
         slid = false
-        return when (ended) {
-            State.IDLE -> Outcome.NONE
-            State.MOVING -> Outcome.MOVED
-            State.PENDING -> Outcome.OPEN_TAP
-            State.PANEL -> when {
-                !chose -> if (time - downAt < tapMs) Outcome.OPEN_TAP else Outcome.CANCEL
-                target == Target.APP -> Outcome.SEND
-                // Keeps the panel open so that switching the clipboard on does not throw the speech away.
-                target == Target.CLIPBOARD -> Outcome.OPEN_TAP
-                else -> Outcome.CANCEL
-            }
+        return when {
+            !chose -> if (time - downAt < tapMs) Outcome.TAP_MODE else Outcome.CANCEL
+            target == Target.APP -> Outcome.SEND
+            // Keeps the panel open so that switching the clipboard on does not throw the speech away.
+            target == Target.CLIPBOARD -> Outcome.TAP_MODE
+            else -> Outcome.CANCEL
         }
     }
 
     /** The system took the touch away. The user did not choose anything, so nothing is sent or dropped. */
     fun aborted(): Outcome {
-        val ended = state
-        state = State.IDLE
+        val was = pressed
+        pressed = false
         slid = false
-        return when (ended) {
-            State.PANEL -> Outcome.OPEN_TAP
-            State.MOVING -> Outcome.MOVED
-            else -> Outcome.NONE
-        }
+        return if (was) Outcome.TAP_MODE else Outcome.NONE
     }
 }

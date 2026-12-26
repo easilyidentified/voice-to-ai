@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.TextView
 import androidx.core.content.FileProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,25 +34,30 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadow.api.Shadow
-import org.robolectric.shadows.ShadowSpeechRecognizer
 import org.robolectric.shadows.ShadowWindowManagerImpl
+import org.robolectric.util.ReflectionHelpers
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.time.Duration
 
 /** Runs the real screens and service on the JVM. The recogniser and the other apps are fakes. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29, 35])
+@Config(sdk = [29, 35], qualifiers = "w411dp-h891dp-420dpi")
 class SmokeTest {
     private val app: Application = RuntimeEnvironment.getApplication()
     private val claude = "com.anthropic.claude"
 
     @Before fun setUp() {
+        // Frames follow the test clock. Otherwise the endless drift of the icons keeps the looper busy for ever.
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         PanelLink.panel = null
         PanelLink.holding = false
         PanelLink.cancelled = false
@@ -84,11 +90,12 @@ class SmokeTest {
     }
 
     private fun openPanel(): ActivityController<PanelActivity> =
-        Robolectric.buildActivity(PanelActivity::class.java).setup().also { idle() }
+        Robolectric.buildActivity(PanelActivity::class.java).setup().also { idle(50) }
 
     private fun idle(ms: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
-    private fun recognizer() = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+    /** What the running recogniser would call. */
+    private fun recognizer() = ReflectionHelpers.getField<Dictation>(PanelLink.panel, "dictation").listener!!
 
     private fun words(text: String) =
         Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text)) }
@@ -114,15 +121,15 @@ class SmokeTest {
 
     @Test fun joinsPausesWaitsForLastWordsAndSends() {
         val panel = openPanel().get()
-        recognizer().triggerOnReadyForSpeech(Bundle())
-        recognizer().triggerOnResults(words("내일 회의"))
+        recognizer().onReadyForSpeech(Bundle())
+        recognizer().onResults(words("내일 회의"))
         idle(500)
-        recognizer().triggerOnReadyForSpeech(Bundle())
-        recognizer().triggerOnPartialResults(words("자료"))
+        recognizer().onReadyForSpeech(Bundle())
+        recognizer().onPartialResults(words("자료"))
         panel.choose()
         idle(300)
         assertNull("must wait for the final result", shadowOf(app).nextStartedActivity)
-        recognizer().triggerOnResults(words("자료 정리해 줘"))
+        recognizer().onResults(words("자료 정리해 줘"))
         idle()
         val sent = shadowOf(app).nextStartedActivity
         assertEquals(claude, sent.`package`)
@@ -133,8 +140,8 @@ class SmokeTest {
 
     @Test fun sendsLastPartialWhenFinalNeverComes() {
         val panel = openPanel().get()
-        recognizer().triggerOnReadyForSpeech(Bundle())
-        recognizer().triggerOnPartialResults(words("마지막 말"))
+        recognizer().onReadyForSpeech(Bundle())
+        recognizer().onPartialResults(words("마지막 말"))
         panel.choose()
         idle(2600)
         assertEquals("마지막 말", shadowOf(app).nextStartedActivity.getStringExtra(Intent.EXTRA_TEXT))
@@ -144,7 +151,7 @@ class SmokeTest {
         setClip(ClipData.newPlainText("", "Hello"))
         val panel = openPanel().get()
         panel.onWindowFocusChanged(true)
-        recognizer().triggerOnPartialResults(words("번역해 줘"))
+        recognizer().onPartialResults(words("번역해 줘"))
         panel.onClipboard()
         panel.choose()
         idle(2600)
@@ -158,7 +165,7 @@ class SmokeTest {
         setClip(ClipData("", arrayOf("image/png"), ClipData.Item(source)))
         val panel = openPanel().get()
         panel.onWindowFocusChanged(true)
-        recognizer().triggerOnPartialResults(words("이 화면 설명해 줘"))
+        recognizer().onPartialResults(words("이 화면 설명해 줘"))
         panel.onClipboard()
         panel.choose()
         idle(2600)
@@ -181,7 +188,7 @@ class SmokeTest {
 
     @Test fun cancelStoresSpeechButSendsNothing() {
         val panel = openPanel()
-        recognizer().triggerOnPartialResults(words("취소할 말"))
+        recognizer().onPartialResults(words("취소할 말"))
         panel.get().onCancel()
         panel.pause().stop().destroy()
         assertNull(shadowOf(app).nextStartedActivity)
@@ -189,29 +196,108 @@ class SmokeTest {
         assertNull(PanelLink.panel)
     }
 
-    /** The finger stays on the button's window while the panel opens, and the panel resolves its position. */
-    @Test fun holdSlideAndReleaseThroughTheRealButton() {
-        val service = Robolectric.buildService(ButtonService::class.java).create().startCommand(0, 1)
-        val windows = app.getSystemService(WindowManager::class.java)
-        val button = Shadow.extract<ShadowWindowManagerImpl>(windows).views.last()
-        fun touch(action: Int, x: Float, y: Float) = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, y, 0)
-            .also { button.dispatchTouchEvent(it) }.recycle()
+    private fun density() = app.resources.displayMetrics.density
 
-        downAt = SystemClock.uptimeMillis()
-        touch(MotionEvent.ACTION_DOWN, 5f, 5f)
-        idle(250)
-        assertEquals(PanelActivity::class.java.name, shadowOf(app).nextStartedActivity.component!!.className)
-        val panel = openPanel().get()
-        recognizer().triggerOnPartialResults(words("밀어서 보내기"))
-        val icon = descendants(panel.window.decorView).first { it.contentDescription == "$claude(으)로 보내기" }
-        val at = IntArray(2).also(icon::getLocationOnScreen)
+    /** Presses the real line on the edge. [toX] and [toY] are dp from the button centre. */
+    private inner class Finger {
+        val service: ServiceController<ButtonService> =
+            Robolectric.buildService(ButtonService::class.java).create().startCommand(0, 1)
+        private val line = Shadow.extract<ShadowWindowManagerImpl>(app.getSystemService(WindowManager::class.java)).views.last()
+        private val screen = app.resources.displayMetrics.widthPixels
+
+        fun touch(action: Int, toX: Float, toY: Float) {
+            val x = if (PanelLink.onLeft) Fan.HUB_INSET * density() + toX * density() else screen - Fan.HUB_INSET * density() + toX * density()
+            if (action == MotionEvent.ACTION_DOWN) downAt = SystemClock.uptimeMillis()
+            val e = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, PanelLink.centerY + toY * density(), 0)
+            line.dispatchTouchEvent(e)
+            e.recycle()
+        }
+
+        fun press(): PanelActivity {
+            touch(MotionEvent.ACTION_DOWN, 20f, 0f)
+            assertEquals(PanelActivity::class.java.name, shadowOf(app).nextStartedActivity.component!!.className)
+            return openPanel().get()
+        }
+    }
+
+    @Test fun pointingHalfwayAndReleasingSends() {
+        for (onLeft in listOf(false, true)) {
+            Store(app).buttonOnLeft = onLeft
+            val finger = Finger()
+            finger.press()
+            recognizer().onPartialResults(words("밀어서 보내기"))
+            idle(500)
+            finger.touch(MotionEvent.ACTION_MOVE, if (onLeft) 55f else -55f, 0f)
+            finger.touch(MotionEvent.ACTION_UP, if (onLeft) 55f else -55f, 0f)
+            idle(2600)
+            assertEquals("밀어서 보내기", shadowOf(app).nextStartedActivity.getStringExtra(Intent.EXTRA_TEXT))
+            PanelLink.panel = null
+            finger.service.destroy()
+        }
+    }
+
+    @Test fun returningToTheButtonCancels() {
+        val finger = Finger()
+        val panel = finger.press()
+        finger.touch(MotionEvent.ACTION_MOVE, -60f, 0f)
+        finger.touch(MotionEvent.ACTION_MOVE, 0f, 0f)
         idle(500)
-        touch(MotionEvent.ACTION_MOVE, at[0] + icon.width / 2f, at[1] + icon.height / 2f)
-        assertTrue(icon.isPressed)
-        touch(MotionEvent.ACTION_UP, at[0] + icon.width / 2f, at[1] + icon.height / 2f)
+        finger.touch(MotionEvent.ACTION_UP, 0f, 0f)
+        assertTrue(panel.isFinishing)
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test fun passingOverTheClipboardDotSwitchesItOncePerEntry() {
+        setClip(ClipData.newPlainText("", "Hello"))
+        val finger = Finger()
+        val panel = finger.press()
+        panel.onWindowFocusChanged(true)
+        recognizer().onPartialResults(words("번역해 줘"))
+        finger.touch(MotionEvent.ACTION_MOVE, Fan.CLIP_X, Fan.clipY(1))
+        finger.touch(MotionEvent.ACTION_MOVE, Fan.CLIP_X + 5, Fan.clipY(1))
+        finger.touch(MotionEvent.ACTION_MOVE, -60f, 0f)
+        finger.touch(MotionEvent.ACTION_UP, -60f, 0f)
         idle(2600)
-        assertEquals("밀어서 보내기", shadowOf(app).nextStartedActivity.getStringExtra(Intent.EXTRA_TEXT))
-        service.destroy()
+        assertEquals("번역해 줘\n\n[클립보드 내용]\nHello", shadowOf(app).nextStartedActivity.getStringExtra(Intent.EXTRA_TEXT))
+    }
+
+    @Test fun touchTakenByBackGestureMovesTheLineInAndKeepsThePanel() {
+        val finger = Finger()
+        val panel = finger.press()
+        finger.touch(MotionEvent.ACTION_CANCEL, -10f, 0f)
+        assertTrue(Store(app).lineInset)
+        assertFalse(panel.isFinishing)
+        assertFalse(PanelLink.holding)
+    }
+
+    @Test fun draggingTheButtonInTheOpenPanelMovesTheLine() {
+        val finger = Finger()
+        val panel = finger.press()
+        finger.touch(MotionEvent.ACTION_UP, 20f, 0f)
+        idle(600)
+        val hub = descendants(panel.window.decorView).first { it.contentDescription?.startsWith("닫기") == true }
+        fun drag(action: Int, x: Float, y: Float) = MotionEvent.obtain(0, SystemClock.uptimeMillis(), action, x, y, 0).let(hub::dispatchTouchEvent)
+        drag(MotionEvent.ACTION_DOWN, 1000f, PanelLink.centerY)
+        drag(MotionEvent.ACTION_MOVE, 60f, 450 * density())
+        drag(MotionEvent.ACTION_UP, 60f, 450 * density())
+        assertTrue(Store(app).buttonOnLeft)
+        assertEquals(450 * density(), PanelLink.centerY, 2f)
+        assertFalse(panel.isFinishing)
+    }
+
+    @Test fun iconsAndActionsAreLabelledAndLargeEnough() {
+        setClip(ClipData.newPlainText("", "Hello"))
+        val panel = openPanel().get()
+        panel.onWindowFocusChanged(true)
+        recognizer().onPartialResults(words("말"))
+        idle(1500)
+        val targets = descendants(panel.window.decorView).filter { it.hasOnClickListeners() && it.visibility == View.VISIBLE }
+        assertTrue(targets.size >= 5)
+        for (t in targets) {
+            val name = t.contentDescription ?: (t as? TextView)?.text
+            assertFalse("no label: $t", name.isNullOrBlank())
+            assertTrue("$name is ${t.width}x${t.height}", minOf(t.width, t.height) >= (48 * density()).toInt())
+        }
     }
 
     private var downAt = 0L

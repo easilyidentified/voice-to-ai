@@ -7,20 +7,20 @@ class TranscriptTest {
     private val t = Transcript()
 
     @Test fun joinsSegmentsAcrossPauses() {
-        t.partial("내일 회의")
+        t.partial("내일 회의", 0)
         t.commit("내일 회의 자료를")
-        t.partial("정리해")
+        t.partial("정리해", 0)
         assertEquals("내일 회의 자료를 정리해", t.text)
         t.commit("정리해 줘")
         assertEquals("내일 회의 자료를 정리해 줘", t.text)
     }
 
     @Test fun keepsLastPartialWhenFinalIsMissingOrEmpty() {
-        t.partial("마지막 말")
-        t.partial("")
+        t.partial("마지막 말", 0)
+        t.partial("", 0)
         t.commit("")
         assertEquals("마지막 말", t.text)
-        t.partial("까지")
+        t.partial("까지", 0)
         t.commit(null)
         assertEquals("마지막 말 까지", t.text)
     }

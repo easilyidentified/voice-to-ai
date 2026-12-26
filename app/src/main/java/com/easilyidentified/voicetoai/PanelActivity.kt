@@ -6,8 +6,6 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 
@@ -17,7 +15,7 @@ import android.widget.Toast
  */
 class PanelActivity : Activity(), PanelView.Events {
     private val transcript = Transcript()
-    private val handler = Handler(Looper.getMainLooper())
+    private val log by lazy { SpeechLog(this) }
     private lateinit var dictation: Dictation
     private lateinit var clipboard: ClipboardBox
     private lateinit var view: PanelView
@@ -29,7 +27,8 @@ class PanelActivity : Activity(), PanelView.Events {
             messageText = transcript.text
         }
     private var messageText = ""
-    private var sending = false
+    private var opening: AiApp? = null
+    private val sending get() = opening != null
     private var sent = false
     private var closed = false
     private var whenImageReady: (() -> Unit)? = null
@@ -49,16 +48,17 @@ class PanelActivity : Activity(), PanelView.Events {
         }
         clipboard = ClipboardBox(this, ::clipboardChanged)
         dictation = Dictation(
-            this, transcript,
+            this, transcript, log,
             holding = { PanelLink.holding },
-            onReady = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) },
+            onReady = { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) },
+            onLevel = { view.setLevel(it) },
             onChange = ::render,
         )
         view = PanelView(this, chosenApps(this), this)
         setContentView(view)
         if (android.os.Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         PanelLink.panel = this
-        if (!PanelLink.holding) enterTapMode()
+        if (PanelLink.holding) ButtonService.instance?.setLine(drawn = false, touchable = true) else enterTapMode()
         dictation.start()
     }
 
@@ -82,35 +82,29 @@ class PanelActivity : Activity(), PanelView.Events {
     private fun cleanUp() {
         if (closed) return
         closed = true
-        handler.removeCallbacksAndMessages(null)
         dictation.destroy()
+        log.save()
         clipboard.close(sent)
         Store(this).run { history = addToHistory(history, HistoryEntry(System.currentTimeMillis(), transcript.text.trim())) }
         PanelLink.panel = null
-        ButtonService.instance?.setButtonVisible(true)
+        ButtonService.instance?.setLine(drawn = true, touchable = true)
     }
 
-    // The finger that still rests on the floating button
+    // The finger that still rests on the edge line
 
-    fun hover(rawX: Float, rawY: Float): Target {
-        val hit = view.targetAt(rawX, rawY)
+    fun finger(rawX: Float, rawY: Float, slid: Boolean): Target {
+        val hit = view.finger(rawX, rawY, slid)
         if (hit != hovered) {
             hovered = hit
-            handler.removeCallbacks(clipboardDwell)
-            view.highlight(hit)
             if (hit.target != Target.EMPTY) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            // A finger that only passes over the box on its way must not switch it.
-            if (hit.target == Target.CLIPBOARD) handler.postDelayed(clipboardDwell, CLIPBOARD_DWELL_MS)
+            if (hit.target == Target.CLIPBOARD) onClipboard() // once each time the finger enters
         }
         return hit.target
     }
 
-    private val clipboardDwell = Runnable { onClipboard() }
-
     fun release(outcome: Outcome) {
-        handler.removeCallbacks(clipboardDwell)
-        view.highlight(Hit(Target.EMPTY))
         val app = hovered.app
+        view.fingerUp()
         when {
             outcome == Outcome.CANCEL -> finish()
             outcome == Outcome.SEND && app != null -> onApp(app)
@@ -120,7 +114,7 @@ class PanelActivity : Activity(), PanelView.Events {
 
     private fun enterTapMode() {
         PanelLink.holding = false
-        ButtonService.instance?.setButtonVisible(false)
+        ButtonService.instance?.setLine(drawn = false, touchable = false)
         render()
     }
 
@@ -153,9 +147,17 @@ class PanelActivity : Activity(), PanelView.Events {
 
     override fun onEdited(text: String) = transcript.replace(text)
 
+    override fun onButtonMoved(onLeft: Boolean, centerY: Float) {
+        Store(this).run {
+            buttonOnLeft = onLeft
+            buttonY = centerY / view.rootView.height
+        }
+        ButtonService.instance?.applyPlace()
+    }
+
     override fun onApp(app: AiApp) {
         if (sending) return
-        sending = true
+        opening = app
         message = null
         dictation.finish {
             if (clipboard.loading) whenImageReady = { send(app) } else send(app)
@@ -205,48 +207,47 @@ class PanelActivity : Activity(), PanelView.Events {
     }
 
     private fun stayOpen(reason: String) {
-        sending = false
+        opening = null
         message = reason
         enterTapMode()
     }
 
     private fun render() {
         if (closed || !::view.isInitialized) return
-        val status = dictation.status
         if (transcript.text != messageText) message = null
-        val problem = dictation.error
+        val listening = dictation.status == Dictation.Status.LISTENING
+        val kind = clipboard.kind
         view.render(
             PanelState(
                 holding = PanelLink.holding,
-                status = message ?: problem ?: when {
-                    sending -> "마지막 말을 정리하는 중…"
-                    status == Dictation.Status.LISTENING -> "듣고 있습니다"
-                    status == Dictation.Status.OFF -> "마이크 꺼짐"
-                    transcript.text.isEmpty() -> "마이크 준비 중…"
-                    else -> "이어서 듣는 중…"
+                words = transcript.text,
+                placeholder = when {
+                    listening -> "듣고 있어요"
+                    dictation.status == Dictation.Status.OFF -> "마이크가 꺼져 있어요"
+                    else -> "마이크를 켜는 중"
                 },
-                isError = message == null && problem != null,
-                recognizer = if (dictation.onDevice) "휴대폰 안에서 음성 인식" else "기본 음성 인식기 사용 (음성이 제공 업체로 전송될 수 있음)",
-                text = transcript.text,
-                listening = status != Dictation.Status.OFF,
-                clipTitle = "클립보드: ${clipboard.kind.label}" + when {
-                    clipboard.included -> " · 함께 보냄"
-                    clipboard.kind == ClipboardBox.Kind.NONE -> ""
-                    else -> " · 보내지 않음"
+                note = message ?: clipboard.error ?: dictation.error ?: when {
+                    dictation.status == Dictation.Status.OFF && !sending && transcript.text.isNotEmpty() -> "마이크 꺼짐"
+                    dictation.onDevice -> "휴대폰 안에서 인식"
+                    else -> "기본 음성 인식기 사용. 음성이 제공 업체로 전송될 수 있음"
                 },
-                clipDetail = clipboard.error ?: when {
-                    clipboard.sensitive -> "민감한 내용으로 표시되어 미리 보지 않습니다"
-                    clipboard.loading -> "이미지를 가져오는 중…"
+                listening = dictation.status != Dictation.Status.OFF,
+                clipLabel = when (kind) {
+                    ClipboardBox.Kind.NONE -> null
+                    ClipboardBox.Kind.TEXT -> "클립보드의 텍스트 함께 보내기"
+                    ClipboardBox.Kind.IMAGE -> "클립보드의 이미지 함께 보내기"
+                },
+                clipOn = clipboard.included,
+                clipPreview = when {
+                    kind == ClipboardBox.Kind.NONE -> null
+                    clipboard.sensitive -> "민감한 내용이라 미리 보지 않습니다"
+                    clipboard.loading -> "이미지를 가져오는 중"
                     clipboard.included -> clipboard.text?.take(120)
                     else -> null
                 },
                 clipThumbnail = clipboard.thumbnail,
-                clipOn = clipboard.included,
+                opening = opening,
             )
         )
-    }
-
-    private companion object {
-        const val CLIPBOARD_DWELL_MS = 250L
     }
 }
