@@ -54,12 +54,14 @@ class PanelActivity : Activity(), PanelView.Events {
             onLevel = { view.setLevel(it) },
             onChange = ::render,
         )
+        dictation.start() // before the slower rest, so that fewer words are lost
         view = PanelView(this, chosenApps(this), this)
         setContentView(view)
         if (android.os.Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         PanelLink.panel = this
         if (PanelLink.holding) ButtonService.instance?.setLine(drawn = false, touchable = true) else enterTapMode()
-        dictation.start()
+        render()
+        log.add("panel built")
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -83,10 +85,11 @@ class PanelActivity : Activity(), PanelView.Events {
         if (closed) return
         closed = true
         dictation.destroy()
+        log.add("panel closed")
         log.save()
         clipboard.close(sent)
         Store(this).run { history = addToHistory(history, HistoryEntry(System.currentTimeMillis(), transcript.text.trim())) }
-        PanelLink.panel = null
+        if (PanelLink.panel === this) PanelLink.panel = null
         ButtonService.instance?.setLine(drawn = true, touchable = true)
     }
 
@@ -178,7 +181,7 @@ class PanelActivity : Activity(), PanelView.Events {
         val speech = transcript.text.trim()
         val image = clipboard.imageUri.takeIf { clipboard.included }
         val text = buildSharedText(speech, clipboard.text.takeIf { clipboard.included })
-        if (text.isEmpty() && image == null) return stayOpen("보낼 글이 없습니다. '이어 말하기'를 눌러 말하거나 글을 입력하세요.")
+        if (text.isEmpty() && image == null) return stayOpen("보낼 글이 없습니다. '${if (dictation.error != null) "다시 시도" else "이어 말하기"}'를 눌러 말하거나 글을 입력하세요.")
 
         val intent = Intent(Intent.ACTION_SEND).setPackage(app.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (text.isNotEmpty()) intent.putExtra(Intent.EXTRA_TEXT, text)
@@ -228,10 +231,17 @@ class PanelActivity : Activity(), PanelView.Events {
                 },
                 note = message ?: clipboard.error ?: dictation.error ?: when {
                     dictation.status == Dictation.Status.OFF && !sending && transcript.text.isNotEmpty() -> "마이크 꺼짐"
+                    dictation.hearsNothing -> "아직 알아들은 말이 없습니다. " + when {
+                        dictation.switched -> "기본 음성 인식기로 바꿔 다시 듣습니다(제공 업체로 전송될 수 있음)"
+                        dictation.onDevice -> "다시 듣습니다 · 휴대폰 안에서 인식"
+                        else -> "다시 듣습니다 · 기본 음성 인식기(제공 업체로 전송될 수 있음)"
+                    }
+                    dictation.switched -> "기본 음성 인식기로 바꿨습니다. 음성이 제공 업체로 전송될 수 있음"
                     dictation.onDevice -> "휴대폰 안에서 인식"
                     else -> "기본 음성 인식기 사용. 음성이 제공 업체로 전송될 수 있음"
                 },
                 listening = dictation.status != Dictation.Status.OFF,
+                failed = dictation.error != null,
                 clipLabel = when (kind) {
                     ClipboardBox.Kind.NONE -> null
                     ClipboardBox.Kind.TEXT -> "클립보드의 텍스트 함께 보내기"

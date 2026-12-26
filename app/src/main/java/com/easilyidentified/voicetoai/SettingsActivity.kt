@@ -16,6 +16,8 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -25,6 +27,7 @@ class SettingsActivity : Activity() {
     private lateinit var setup: LinearLayout
     private lateinit var appList: LinearLayout
     private lateinit var speechInfo: TextView
+    private lateinit var speechChoices: LinearLayout
     private var supportCheck: SpeechRecognizer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,6 +35,7 @@ class SettingsActivity : Activity() {
         setup = column()
         appList = column()
         speechInfo = label("")
+        speechChoices = column()
         val page = column().apply {
             setPadding(dp(20), dp(12), dp(20), dp(32))
             addView(label(getString(R.string.app_name), 28f).apply { isAccessibilityHeading = true })
@@ -42,13 +46,14 @@ class SettingsActivity : Activity() {
             heading("3. 보낼 AI 앱")
             addView(appList)
             heading("4. 음성 인식")
+            addView(speechChoices)
             addView(speechInfo)
             addView(button("음성 인식 기록 복사") {
-                val log = Store(context).speechLog
-                if (log != null) copyText(log)
-                Toast.makeText(context, if (log != null) "복사했습니다" else "아직 기록이 없습니다. 버튼으로 한 번 말한 뒤 다시 누르세요.", Toast.LENGTH_SHORT).show()
+                val logs = Store(context).speechLogs
+                if (logs.isNotEmpty()) copyText("지금 ko-KR: ${Store(context).koreanSupport}\n\n" + logs.joinToString("\n\n"))
+                Toast.makeText(context, if (logs.isNotEmpty()) "복사했습니다" else "아직 기록이 없습니다. 버튼으로 한 번 말한 뒤 다시 누르세요.", Toast.LENGTH_SHORT).show()
             }, wide(dp(8)))
-            addView(label("말이 빠지는 문제를 찾을 때 씁니다. 마지막 사용의 순서, 시간, 글자 수, 오류 번호와 기종만 들어 있고 말한 내용은 없습니다. 복사하기 전에는 휴대폰에만 있습니다.", 14f, R.color.text_dim))
+            addView(label("말이 빠지거나 인식이 안 되는 문제를 찾을 때 씁니다. 최근 10번 사용의 시각, 순서, 시간, 글자 수, 오류 번호와 기종만 들어 있고 말한 내용은 없습니다. 복사하기 전에는 휴대폰에만 있습니다.", 14f, R.color.text_dim))
             heading("5. 말한 기록")
             addView(label("최근 ${HISTORY_LIMIT}개를 이 휴대폰에만 저장합니다. 취소한 말도 남습니다. 클립보드 내용은 저장하지 않습니다."))
             addView(button("기록 보기") { startActivity(Intent(context, HistoryActivity::class.java)) }, wide(dp(4)))
@@ -60,13 +65,20 @@ class SettingsActivity : Activity() {
         super.onResume()
         showSetup()
         showApps()
+        speechChoices.removeAllViews()
+        speechChoices.addView(recognizerChoices()) // the panel may have changed the choice
         showSpeechInfo()
         checkKoreanModel()
     }
 
-    override fun onDestroy() {
+    override fun onPause() {
+        endSupportCheck() // the panel may open now, and only one recogniser may be alive
+        super.onPause()
+    }
+
+    private fun endSupportCheck() {
         supportCheck?.destroy()
-        super.onDestroy()
+        supportCheck = null
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
@@ -147,7 +159,8 @@ class SettingsActivity : Activity() {
 
     private fun showApps(focusTag: String? = null) {
         val installed = installedShareApps(this)
-        val chosen = chosenApps(this, installed)
+        val chosen = (Store(this).chosenPackages ?: PRESELECTED)
+            .mapNotNull { name -> installed.find { it.packageName == name } }.take(Fan.MAX_APPS)
         fun save(list: List<AiApp>, tag: String) {
             Store(this).chosenPackages = list.map { it.packageName }
             showApps(tag)
@@ -195,27 +208,65 @@ class SettingsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
+    private fun recognizerChoices() = RadioGroup(this).apply {
+        val offered = RecognizerChoice.entries.filter { it != RecognizerChoice.SAMSUNG || samsungRecognizer(context) != null }
+        for (choice in offered) addView(RadioButton(context).apply {
+            id = choice.ordinal + 1
+            text = choice.label + if (choice == RecognizerChoice.SAMSUNG && !Store(context).samsungWorked) " (시험용)" else ""
+            textSize = 16f
+            minHeight = dp(48)
+            isEnabled = choice != RecognizerChoice.ON_DEVICE || hasOnDevice(context)
+        }, wide())
+        check(Store(context).recognizerChoice.ordinal + 1)
+        setOnCheckedChangeListener { _, id ->
+            Store(context).recognizerChoice = RecognizerChoice.entries[id - 1]
+            Store(context).samsungRefused = 0
+            showSpeechInfo()
+        }
+    }
+
     private fun showSpeechInfo() {
-        speechInfo.text = when {
-            canUseOnDevice(this) -> "지금: 휴대폰 안에서 인식합니다. 음성을 밖으로 보내지 않는 방식입니다. 한국어 모델이 없으면 기본 음성 인식기로 바뀌고, 말하기 창에 표시됩니다."
-            SpeechRecognizer.isRecognitionAvailable(this) -> "지금: 휴대폰의 기본 음성 인식기를 씁니다. 음성이 그 인식기의 제공 업체(예: Google, 삼성)로 전송될 수 있습니다."
+        val refused = Store(this).samsungRefused
+        val refusal = if (refused == 0) "" else "삼성 인식기가 이 앱을 받아 주지 않아(오류 $refused) 기본 인식기로 되돌렸습니다. "
+        speechInfo.text = refusal + when {
+            Store(this).recognizerChoice == RecognizerChoice.SAMSUNG && samsungRecognizer(this) != null ->
+                "지금: 삼성 인식기를 씁니다. 음성이 삼성으로 전송될 수 있습니다. 거부되면 기본 인식기로 돌아갑니다."
+            Store(this).recognizerChoice == RecognizerChoice.ON_DEVICE ->
+                "지금: 휴대폰 안에서만 인식합니다. 잘 안 되어도 기본 음성 인식기로 바꾸지 않습니다." +
+                    if (Store(this).onDeviceKorean) "" else " 이 휴대폰에는 한국어 모델이 없는 것으로 보입니다."
+            usesOnDevice(this) -> "지금: 휴대폰 안에서 인식합니다. 음성을 밖으로 보내지 않는 방식입니다. 한국어 모델이 없거나 인식이 안 되면 기본 음성 인식기로 바뀌고, 말하기 창에 표시됩니다."
+            SpeechRecognizer.isRecognitionAvailable(this) -> (if (Store(this).run { recognizerChoice == RecognizerChoice.AUTO && onDeviceFailed })
+                "휴대폰 안 인식이 말을 알아듣지 못해 기본 인식기로 바꿨습니다. 다시 써 보려면 '휴대폰 안'을 고르세요. " else "") + "지금: 휴대폰의 기본 음성 인식기를 씁니다. 음성이 그 인식기의 제공 업체(예: Google, 삼성)로 전송될 수 있습니다."
             else -> "음성 인식기를 찾지 못했습니다. Google 앱이나 'Google 음성 서비스'를 설치하거나 켜 주세요."
         }
     }
 
     private fun checkKoreanModel() {
         if (Build.VERSION.SDK_INT < 33 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) return
-        supportCheck?.destroy()
+        endSupportCheck()
         val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
         supportCheck = recognizer
         recognizer.checkRecognitionSupport(koreanSpeechIntent(), mainExecutor, object : RecognitionSupportCallback {
             override fun onSupportResult(support: RecognitionSupport) {
-                Store(this@SettingsActivity).onDeviceKorean =
-                    support.installedOnDeviceLanguages.any { it.startsWith("ko") }
+                if (supportCheck === recognizer) endSupportCheck()
+                fun List<String>.korean() = any { it.startsWith("ko") }
+                Store(this@SettingsActivity).run {
+                    onDeviceKorean = support.installedOnDeviceLanguages.korean()
+                    koreanSupport = when {
+                        onDeviceKorean -> "installed"
+                        support.pendingOnDeviceLanguages.korean() -> "pending"
+                        support.supportedOnDeviceLanguages.korean() -> "supported, not installed"
+                        support.onlineLanguages.korean() -> "online only"
+                        else -> "not supported"
+                    }
+                }
                 showSpeechInfo()
             }
 
-            override fun onError(error: Int) = Unit // unknown: the panel tries it and falls back by itself
+            override fun onError(error: Int) { // unknown: the panel tries it and falls back by itself
+                Store(this@SettingsActivity).koreanSupport = "check failed, error $error"
+                if (supportCheck === recognizer) endSupportCheck()
+            }
         })
     }
 

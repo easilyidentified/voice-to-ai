@@ -15,7 +15,8 @@
 | `PanelActivity` | 투명한 창. 마이크, 클립보드, 공유를 연결 |
 | `PanelView`, `Fan` | 그리기와 움직임, 아이콘 배치와 방향 선택. 시안은 [docs/design/mockup.html](docs/design/mockup.html), 거리는 `Fan.DISTANCE` |
 | `Dictation`, `Transcript` | 음성 인식, 쉬는 구간 잇기 |
-| `SpeechLog` | 인식기 콜백의 순서와 길이 기록. 말한 내용은 없음 |
+| `Recognizer` | 인식기 하나를 만들고 닫기, 어떤 인식기를 쓸지 고르기 |
+| `SpeechLog` | 최근 10번 사용의 인식기 콜백 순서와 길이 기록. 말한 내용은 없음 |
 | `ClipboardBox` | 클립보드 종류 확인, 켤 때만 읽기, 이미지 임시 복사 |
 
 마이크를 투명한 창에서 쓰는 이유: Android는 다른 앱이 앞에 있을 때 마이크 포그라운드 서비스를 새로 만들지 못하게 하며,

@@ -168,7 +168,7 @@ class DictationTest {
         partials("표로")
         recognizer().triggerOnError(SpeechRecognizer.ERROR_NO_MATCH)
         log.save()
-        val text = Store(app).speechLog!!
+        val text = Store(app).speechLogs.last()
         assertTrue(text, Regex("startListening on-device[\\s\\S]*onReadyForSpeech[\\s\\S]*onPartialResults len=9 first[\\s\\S]*onPartialResults len=2 new-phrase[\\s\\S]*onError code=7").containsMatchIn(text))
         assertTrue(text, text.contains("API 35"))
         for (word in listOf("내일", "회의", "자료", "표로")) assertFalse(text.contains(word))

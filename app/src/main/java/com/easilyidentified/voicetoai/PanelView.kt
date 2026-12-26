@@ -39,6 +39,8 @@ data class PanelState(
     /** One quiet line below the words: a problem, or which recogniser is in use. */
     val note: String,
     val listening: Boolean,
+    /** Listening stopped because of a fault. */
+    val failed: Boolean,
     /** Null hides the clipboard line. */
     val clipLabel: String?,
     val clipOn: Boolean,
@@ -274,7 +276,7 @@ class PanelView(context: Context, private val apps: List<AiApp>, private val eve
         }
         words.hint = s.placeholder
         note.text = s.note
-        listenAction.text = if (s.listening) "듣기 멈춤" else "이어 말하기"
+        listenAction.text = if (s.listening) "듣기 멈춤" else if (s.failed) "다시 시도" else "이어 말하기"
         actions.visibility = if (s.holding || s.opening != null) INVISIBLE else VISIBLE
         copyAction.visibility = if (s.words.isBlank()) GONE else VISIBLE
         clipText.text = s.clipLabel
