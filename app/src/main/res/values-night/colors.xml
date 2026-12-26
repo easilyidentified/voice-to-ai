@@ -1,0 +1,10 @@
+<resources>
+    <color name="accent">#9DC1FF</color>
+    <color name="card">#1D2026</color>
+    <color name="box">#2B2F37</color>
+    <color name="box_on">#24406B</color>
+    <color name="text">#ECEEF2</color>
+    <color name="text_dim">#B4B9C4</color>
+    <color name="error">#FFB4AB</color>
+    <bool name="light_bars">false</bool>
+</resources>
