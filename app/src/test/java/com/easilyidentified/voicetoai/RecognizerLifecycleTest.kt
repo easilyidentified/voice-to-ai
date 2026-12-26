@@ -33,7 +33,7 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-420dpi")
 class RecognizerLifecycleTest {
-    private inner class Fake(val onDevice: Boolean) : Recognizer {
+    private inner class Fake : Recognizer {
         var listener: RecognitionListener? = null
         var released = false
 
@@ -88,7 +88,7 @@ class RecognizerLifecycleTest {
         val service = ComponentName("speech", "speech.Service")
         shadowOf(app.packageManager).addServiceIfNotPresent(service)
         shadowOf(app.packageManager).addIntentFilterForService(service, IntentFilter("android.speech.RecognitionService"))
-        Recognizer.factory = { _, onDevice -> Fake(onDevice).also { made += it; mostAlive = maxOf(mostAlive, alive()) } }
+        Recognizer.factory = { _ -> Fake().also { made += it; mostAlive = maxOf(mostAlive, alive()) } }
     }
 
     @After fun tearDown() { Recognizer.factory = original }
@@ -140,66 +140,45 @@ class RecognizerLifecycleTest {
         val d = dictation().apply { start() }
         assertBounded(d, 5)
         assertEquals(starts.size, made.size)
-        assertFalse(made.last().onDevice)
         assertNotNull(d.error)
         assertEquals(1, mostAlive)
     }
 
-    @Test fun readyWithoutAnySoundLevelIsReplacedOnceThenSwitchedAndThenStops() {
+    @Test fun readyWithoutAnySoundLevelIsReplacedAndThenStops() {
         answer = { f -> f.later(50) { f.listener!!.onReadyForSpeech(Bundle()) } }
         val d = dictation().apply { start() }
         assertBounded(d, 5)
-        assertEquals(listOf(true, true, false, false, false), made.map { it.onDevice })
+        assertEquals(5, made.size)
         assertTrue(d.error!!.contains("소리가 들어오지"))
         assertEquals(1, mostAlive)
     }
 
-    /** Log of the owner's phone (SM-A556S, Android 16): the user spoke, and each session ended with code 7. */
-    private fun ownersPhone(f: Fake) = f.later(390) {
-        f.ready()
-        if (!f.onDevice) return@later f.partial("말")
-        f.sound(2900)
-        val second = made.size > 1 || starts.size > 1
-        if (second) f.later(3001) { f.listener!!.onBeginningOfSpeech() }
-        f.later(3035) { f.partial(""); f.error(SpeechRecognizer.ERROR_NO_MATCH) }
-    }
-
-    @Test fun noMatchAfterSoundSwitchesToTheDefaultAtOnceAndIsRemembered() {
+    /** Log of a phone (SM-A556S, Android 16): the user spoke, and each session ended with code 7, without end. */
+    @Test fun noMatchAlthoughTheUserSpeaksStopsEvenWhileHolding() {
         holding = true
-        answer = ::ownersPhone
-        val transcript = Transcript()
-        val d = dictation(transcript).apply { start() }
-        pass(4500)
-        assertEquals(listOf(true, false), made.map { it.onDevice })
-        assertTrue(d.switched)
-        assertEquals("말", transcript.text)
-        d.destroy()
-        assertFalse(dictation().onDevice)
-        Store(app).recognizerChoice = RecognizerChoice.ON_DEVICE
-        Store(app).recognizerChoice = RecognizerChoice.AUTO
-        assertTrue("chosen again", dictation().onDevice)
+        answer = { f ->
+            f.later(390) {
+                f.ready()
+                f.sound(2900)
+                if (starts.size > 1) f.later(3001) { f.listener!!.onBeginningOfSpeech() }
+                f.later(3035) { f.partial(""); f.error(SpeechRecognizer.ERROR_NO_MATCH) }
+            }
+        }
+        val d = dictation().apply { start() }
+        assertBounded(d, 5)
+        assertNotNull(d.error)
         assertEquals(1, mostAlive)
     }
 
-    @Test fun shortUseWithSoundButNoTextIsRememberedToo() {
-        answer = { f -> f.later(50) { f.ready(); f.sound(2000) } }
-        val d = dictation().apply { start() }
-        pass(1500)
-        d.finish {}
-        pass(300)
-        made.last().error(SpeechRecognizer.ERROR_NO_MATCH)
-        assertFalse(dictation().onDevice)
-        d.start() // "이어 말하기" in the same panel
-        assertFalse(made.last().onDevice)
+    @Test fun soundWithoutAnyCallbackIsReplaced() {
+        answer = { f -> f.later(50) { f.ready(); if (made.size == 1) f.sound(10_000) else f.partial("말") } }
+        val transcript = Transcript()
+        val d = dictation(transcript).apply { start() }
+        pass(8000)
+        assertEquals(2, made.size)
+        assertEquals("말", transcript.text)
         d.destroy()
-    }
-
-    @Test fun beginningOfSpeechWithoutTextCountsAsSoundToo() {
-        answer = { f -> f.later(20) { f.ready(); f.later(3000) { f.listener!!.onBeginningOfSpeech(); f.error(SpeechRecognizer.ERROR_NO_MATCH) } } }
-        val d = dictation().apply { start() }
-        pass(3500)
-        assertFalse(d.onDevice)
-        d.destroy()
+        assertEquals(1, mostAlive)
     }
 
     @Test fun noMatchWhileTheUserIsSilentIsNoFault() {
@@ -207,19 +186,8 @@ class RecognizerLifecycleTest {
         answer = { f -> f.later(50) { f.ready(); f.later(3000) { f.error(SpeechRecognizer.ERROR_NO_MATCH) } } }
         val d = dictation().apply { start() }
         pass(20_000)
-        assertTrue(d.onDevice)
         assertEquals(Dictation.Status.LISTENING, d.status)
         d.destroy()
-        assertTrue(dictation().onDevice)
-    }
-
-    @Test fun soundWithoutAnyCallbackIsReplacedOnceThenSwitched() {
-        answer = { f -> f.later(50) { f.ready(); if (f.onDevice) f.sound(10_000) else f.partial("말") } }
-        val d = dictation().apply { start() }
-        pass(12_000)
-        assertEquals(listOf(true, true, false), made.map { it.onDevice })
-        d.destroy()
-        assertFalse(dictation().onDevice)
     }
 
     @Test fun thinkingInSilenceIsNotCutOff() {
@@ -230,6 +198,8 @@ class RecognizerLifecycleTest {
         assertEquals(Dictation.Status.LISTENING, d.status)
         d.destroy()
     }
+
+    private val samsung = ComponentName("com.samsung.android.bixby.agent", "com.samsung.android.bixby.agent.Service")
 
     private fun addSpeechService(c: ComponentName, system: Boolean = true) {
         shadowOf(app.packageManager).addOrUpdateService(android.content.pm.ServiceInfo().apply {
@@ -245,7 +215,7 @@ class RecognizerLifecycleTest {
     }
 
     @Test fun samsungThatRefusesGoesBackToTheDefaultAndSaysSo() {
-        addSpeechService(ComponentName("com.samsung.android.bixby.agent", "com.samsung.android.bixby.agent.Service"))
+        addSpeechService(samsung)
         for (code in listOf(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, SpeechRecognizer.ERROR_CLIENT)) {
             Store(app).recognizerChoice = RecognizerChoice.SAMSUNG
             made.clear()
@@ -257,19 +227,9 @@ class RecognizerLifecycleTest {
             d.destroy()
             val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup()
             val shown = texts(settings.get().window.decorView)
-            assertTrue("$shown", shown.any { "오류 $code" in it } && shown.any { it.startsWith("삼성 (시험용)") })
+            assertTrue("$shown", shown.any { "오류 $code" in it })
             settings.pause().stop().destroy()
         }
-    }
-
-    @Test fun samsungThatWorksStaysAndIsNoLongerATrial() {
-        addSpeechService(ComponentName("com.samsung.android.bixby.agent", "com.samsung.android.bixby.agent.Service"))
-        Store(app).recognizerChoice = RecognizerChoice.SAMSUNG
-        answer = { f -> f.ready(); f.partial("말") }
-        dictation().apply { start(); destroy() }
-        assertEquals(RecognizerChoice.SAMSUNG, Store(app).recognizerChoice)
-        assertTrue(Store(app).samsungWorked)
-        assertEquals("com.samsung.android.bixby.agent", defaultRecognizer(app)!!.packageName)
     }
 
     @Test fun tappingTheTextReleasesTheMicrophoneSoThatTheKeyboardCanDictate() {
@@ -307,7 +267,7 @@ class RecognizerLifecycleTest {
             addSpeechService(c, system)
         }
         val google = add("com.google.android.tts", true)
-        val samsung = add("com.samsung.android.bixby.agent", true)
+        addSpeechService(samsung)
         val claude = add("com.anthropic.claude", false)
         val onDeviceOnly = add("com.google.android.as", true)
         fun chosen(c: ComponentName?) {
@@ -317,9 +277,6 @@ class RecognizerLifecycleTest {
             chosen(set)
             assertEquals("$set", used, defaultRecognizer(app))
         }
-        chosen(samsung)
-        Store(app).samsungWorked = true
-        assertEquals(samsung, defaultRecognizer(app))
     }
 
     @Test fun stuckAfterSomeWordsKeepsThemAndGoesOn() {
@@ -349,20 +306,89 @@ class RecognizerLifecycleTest {
     /** The real class: closing before the service answered must not destroy at once below Android 15. */
     @Config(sdk = [29])
     @Test fun recognizerClosedWhileConnectingIsParkedReusedAndThenDestroyed() {
-        val first = PlatformRecognizer.obtain(app, false)
+        val first = PlatformRecognizer.obtain(app)
         val speech = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
         first.release(connected = false)
         assertFalse(speech.isDestroyed)
-        assertSame(first, PlatformRecognizer.obtain(app, false))
+        assertSame(first, PlatformRecognizer.obtain(app))
         pass(5000)
         assertFalse("in use again", speech.isDestroyed)
         first.release(connected = false)
         pass(1500)
         assertTrue(speech.isDestroyed)
-        val next = PlatformRecognizer.obtain(app, false)
+        val next = PlatformRecognizer.obtain(app)
         assertTrue(next !== first)
         next.release(connected = true)
         assertTrue(shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).isDestroyed)
+    }
+
+    @Test fun choicesOfVersion03BecomeDefaultOrStay() {
+        addSpeechService(samsung)
+        val google = ComponentName("com.google.android.tts", "com.google.android.tts.Service").also { addSpeechService(it) }
+        for ((stored, choice, used) in listOf(
+            Triple(null, RecognizerChoice.DEFAULT, google),
+            Triple("AUTO", RecognizerChoice.DEFAULT, google),
+            Triple("ON_DEVICE", RecognizerChoice.DEFAULT, google),
+            Triple("DEFAULT", RecognizerChoice.DEFAULT, google),
+            Triple("SAMSUNG", RecognizerChoice.SAMSUNG, samsung),
+        )) {
+            app.getSharedPreferences("app", 0).edit().putString("recognizer", stored)
+                .putBoolean("onDeviceFailed", true).putBoolean("samsungWorked", true).commit()
+            assertEquals("$stored", choice, Store(app).recognizerChoice)
+            assertEquals("$stored", used, chosenRecognizer(app))
+        }
+    }
+
+    private fun radios(settings: SettingsActivity) =
+        descendants(settings.window.decorView).filterIsInstance<android.widget.RadioButton>()
+
+    @Test fun settingsOfferTheChoiceOnlyWithSamsungAndSaySpeechMayLeaveThePhone() {
+        for (installed in listOf(false, true)) {
+            if (installed) addSpeechService(samsung)
+            val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+            val settings = controller.get()
+            assertEquals(if (installed) listOf("기본 인식기", "삼성") else emptyList(), radios(settings).map { it.text.toString() })
+            assertEquals(1, texts(settings.window.decorView).count { "말한 내용은 인식을 위해 선택한 인식기의 제공 업체로 전송될 수 있습니다." in it })
+            if (installed) {
+                assertTrue(radios(settings)[0].isChecked)
+                radios(settings)[1].performClick()
+                assertEquals(RecognizerChoice.SAMSUNG, Store(app).recognizerChoice)
+                radios(settings)[0].performClick()
+                assertEquals(RecognizerChoice.DEFAULT, Store(app).recognizerChoice)
+            }
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun panelLineIsEmptyUnlessThereIsAProblem() {
+        fun note(panel: PanelActivity) = org.robolectric.util.ReflectionHelpers.getField<android.widget.TextView>(
+            org.robolectric.util.ReflectionHelpers.getField(panel, "view"), "note").text.toString()
+        addSpeechService(samsung)
+        answer = { f -> f.later(20) { f.ready(); f.partial("말") } }
+        var panel = Robolectric.buildActivity(PanelActivity::class.java).setup()
+        assertEquals("", note(panel.get()))
+        steps(200)
+        assertEquals("", note(panel.get()))
+        panel.get().onListenToggle() // the user switches the microphone off
+        assertEquals("", note(panel.get()))
+        panel.pause().stop().destroy()
+
+        Store(app).recognizerChoice = RecognizerChoice.SAMSUNG
+        made.clear()
+        answer = { f -> f.later(20) { if (made.size == 1) f.error(SpeechRecognizer.ERROR_CLIENT) else f.ready() } }
+        panel = Robolectric.buildActivity(PanelActivity::class.java).setup()
+        steps(500)
+        assertTrue(note(panel.get()).startsWith("삼성 인식기가 거부해"))
+        panel.pause().stop().destroy()
+    }
+
+    @Test fun panelSaysThatTheMicrophoneWentOffByItself() {
+        answer = { f -> f.later(50) { f.ready(); if (starts.size == 1) f.partial("말"); f.later(5000) { f.error(SpeechRecognizer.ERROR_NO_MATCH) } } }
+        val panel = Robolectric.buildActivity(PanelActivity::class.java).setup()
+        steps(25_000)
+        val shown = texts(panel.get().window.decorView)
+        assertTrue("$shown", shown.any { it.startsWith("마이크 꺼짐") })
+        panel.pause().stop().destroy()
     }
 
     private fun texts(v: View): List<String> = when (v) {
@@ -385,36 +411,6 @@ class RecognizerLifecycleTest {
         val stopped = texts(panel.get().window.decorView)
         assertTrue("$starts $stopped", stopped.any { it.startsWith("말을 알아듣지 못했습니다") })
         panel.pause().stop().destroy()
-    }
-
-    @Test fun chosenRecognizerIsNeverSwitched() {
-        answer = { f -> f.later(20) { f.error(SpeechRecognizer.ERROR_CLIENT) } }
-        for ((choice, onDevice) in listOf(RecognizerChoice.ON_DEVICE to true, RecognizerChoice.DEFAULT to false)) {
-            Store(app).recognizerChoice = choice
-            made.clear()
-            starts.clear()
-            val d = dictation().apply { start() }
-            assertBounded(d, 5)
-            assertNotNull(d.error)
-            assertEquals(setOf(onDevice), made.map { it.onDevice }.toSet())
-        }
-        Store(app).recognizerChoice = RecognizerChoice.ON_DEVICE
-        answer = { f -> f.later(20) { f.error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) } }
-        starts.clear()
-        val d = dictation().apply { start() }
-        assertBounded(d, 1)
-        assertTrue(d.error!!.contains("한국어 모델"))
-        assertTrue(made.last().onDevice)
-    }
-
-    @Test fun settingsStoreTheChosenRecognizer() {
-        val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup()
-        val found = ArrayList<View>()
-        settings.get().window.decorView.findViewsWithText(found, "기본 인식기", View.FIND_VIEWS_WITH_TEXT)
-        found.single { it is android.widget.RadioButton }.performClick()
-        assertEquals(RecognizerChoice.DEFAULT, Store(app).recognizerChoice)
-        assertFalse(dictation().onDevice)
-        settings.pause().stop().destroy()
     }
 
     @Test fun panelOffersToTryAgainAfterAFault() {
@@ -524,49 +520,6 @@ class RecognizerLifecycleTest {
         d.destroy()
     }
 
-    @Test fun onDeviceErrorIsRememberedOnceTheDefaultHearsWords() {
-        answer = { f -> if (f.onDevice) f.later(20) { f.error(SpeechRecognizer.ERROR_CLIENT) } else f.later(20) { f.ready() } }
-        val d = dictation().apply { start() }
-        pass(2000)
-        assertEquals(listOf(true, false), made.map { it.onDevice })
-        assertTrue(dictation().onDevice)
-        made.last().partial("말")
-        d.destroy()
-        assertFalse(dictation().onDevice)
-        assertEquals(1, mostAlive)
-    }
-
-    @Test fun onDeviceWithoutKoreanIsRememberedAtOnce() {
-        answer = { f -> if (f.onDevice) f.later(20) { f.error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) } }
-        dictation().apply { start(); pass(2000); destroy() }
-        made.clear()
-        dictation().apply { start(); pass(2000); destroy() }
-        assertEquals(listOf(false), made.map { it.onDevice })
-    }
-
-    @Test fun onDeviceThatHearsNothingFallsBackToTheDefault() {
-        holding = true
-        answer = { f -> f.later(20) { f.ready(); if (f.onDevice) f.later(100) { f.error(SpeechRecognizer.ERROR_NO_MATCH) } } }
-        val d = dictation().apply { start() }
-        steps(6000)
-        assertFalse(d.onDevice)
-        assertEquals(Dictation.Status.LISTENING, d.status)
-        d.destroy()
-    }
-
-    @Test fun onDeviceThatWorksIsNeverGivenUpForAnOccasionalError() {
-        repeat(5) {
-            answer = {}
-            val d = dictation().apply { start() }
-            made.last().ready()
-            made.last().partial("말")
-            made.last().error(SpeechRecognizer.ERROR_CLIENT)
-            pass(2000)
-            assertTrue(made.last().onDevice)
-            d.destroy()
-        }
-    }
-
     @Test fun normalPausesRestartAtOnceWithTheSameRecognizerAndKeepAllPhrases() {
         val transcript = Transcript()
         val d = dictation(transcript).apply { start() }
@@ -597,7 +550,7 @@ class RecognizerLifecycleTest {
         val logs = Store(app).speechLogs
         assertEquals(10, logs.size)
         for (l in logs) {
-            for (event in listOf("create on-device", "levels n=2 min=-2.0 max=-1.0", "startListening", "onError code=5", "restart", "release")) assertTrue("$event in $l", l.contains(event))
+            for (event in listOf("create ", "levels n=2 min=-2.0 max=-1.0", "startListening", "onError code=5", "restart", "release")) assertTrue("$event in $l", l.contains(event))
             assertFalse(l.contains("비밀"))
         }
     }

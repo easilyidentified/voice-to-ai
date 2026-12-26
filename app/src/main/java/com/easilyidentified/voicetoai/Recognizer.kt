@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.content.res.Resources
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,8 +15,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 
-/** AUTO prefers the phone and falls back to the default recogniser. The others never switch, except when Samsung refuses us. */
-enum class RecognizerChoice(val label: String) { AUTO("자동"), ON_DEVICE("휴대폰 안"), DEFAULT("기본 인식기"), SAMSUNG("삼성") }
+/** SAMSUNG goes back to DEFAULT when it refuses us. */
+enum class RecognizerChoice(val label: String) { DEFAULT("기본 인식기"), SAMSUNG("삼성") }
 
 private const val GOOGLE_SPEECH = "com.google.android.tts"
 private const val ON_DEVICE_ONLY = "com.google.android.as"
@@ -35,30 +34,24 @@ fun samsungRecognizer(context: Context) =
     recognitionServices(context).find { it.packageName == SAMSUNG && it.isOpenTo(context) }?.component
 
 /**
- * The recogniser the user chose in the phone's settings, if it belongs to the system. AI apps register
- * as recognisers too, and the setting may be empty or name the on-device one. Then Google's speech
- * service is used. The same goes for Samsung's, which is reported to refuse other apps, until it has worked
- * once. Null leaves the choice to Android.
+ * The recogniser set in the phone's settings, if it belongs to the system. AI apps register as recognisers
+ * too, and the setting may be empty, name the on-device one, or name Samsung's, which is the other choice.
+ * Then Google's speech service is used. Null leaves the choice to Android.
  */
 fun defaultRecognizer(context: Context): ComponentName? {
-    if (Store(context).recognizerChoice == RecognizerChoice.SAMSUNG) samsungRecognizer(context)?.let { return it }
     val services = recognitionServices(context).filter { it.isOpenTo(context) }
     val set = Settings.Secure.getString(context.contentResolver, "voice_recognition_service")?.let(ComponentName::unflattenFromString)
     val service = services.find { it.component == set }
-        ?.takeIf { it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0 && it.packageName != ON_DEVICE_ONLY }
-        ?.takeIf { it.packageName != SAMSUNG || Store(context).samsungWorked }
+        ?.takeIf { it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0 && it.packageName !in listOf(ON_DEVICE_ONLY, SAMSUNG) }
         ?: services.find { it.packageName == GOOGLE_SPEECH }
     return service?.component
 }
 
+fun chosenRecognizer(context: Context): ComponentName? =
+    (if (Store(context).recognizerChoice == RecognizerChoice.SAMSUNG) samsungRecognizer(context) else null) ?: defaultRecognizer(context)
+
 /** For the log. */
-@SuppressLint("DiscouragedApi") // the name of the on-device service is in no public API
-fun recognizerName(context: Context, onDevice: Boolean): String {
-    if (!onDevice) return "default " + (defaultRecognizer(context)?.flattenToShortString() ?: "chosen by Android")
-    val system = Resources.getSystem()
-    val id = system.getIdentifier("config_defaultOnDeviceSpeechRecognitionService", "string", "android")
-    return "on-device " + if (id == 0) "?" else system.getString(id)
-}
+fun recognizerName(context: Context) = chosenRecognizer(context)?.flattenToShortString() ?: "chosen by Android"
 
 /** Longer than connecting to the speech service normally takes. */
 const val CONNECT_MS = 1000L
@@ -73,16 +66,13 @@ interface Recognizer {
     fun release(connected: Boolean)
 
     companion object {
-        internal var factory: (Context, Boolean) -> Recognizer = PlatformRecognizer::obtain
+        internal var factory: (Context) -> Recognizer = PlatformRecognizer::obtain
     }
 }
 
-class PlatformRecognizer private constructor(context: Context, private val onDevice: Boolean) : Recognizer {
+class PlatformRecognizer private constructor(context: Context, private val service: ComponentName?) : Recognizer {
     // The application context, because a parked recogniser outlives the panel.
-    private val speech = context.applicationContext.let {
-        if (onDevice && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(it)
-        else SpeechRecognizer.createSpeechRecognizer(it, defaultRecognizer(it))
-    }
+    private val speech = SpeechRecognizer.createSpeechRecognizer(context.applicationContext, service)
 
     override fun start(listener: RecognitionListener) {
         speech.setRecognitionListener(listener)
@@ -108,11 +98,12 @@ class PlatformRecognizer private constructor(context: Context, private val onDev
         private var parked: PlatformRecognizer? = null
 
         /** A panel that is opened again at once gets the parked one, so there are never two. */
-        fun obtain(context: Context, onDevice: Boolean): Recognizer {
-            val same = parked?.takeIf { it.onDevice == onDevice }
+        fun obtain(context: Context): Recognizer {
+            val service = chosenRecognizer(context)
+            val same = parked?.takeIf { it.service == service }
             if (same != null) parked = null
             destroyParked()
-            return same ?: PlatformRecognizer(context, onDevice)
+            return same ?: PlatformRecognizer(context, service)
         }
 
         private fun destroyParked() {

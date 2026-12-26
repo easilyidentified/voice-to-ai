@@ -230,15 +230,10 @@ class PanelActivity : Activity(), PanelView.Events {
                     else -> "마이크를 켜는 중"
                 },
                 note = message ?: clipboard.error ?: dictation.error ?: when {
-                    dictation.status == Dictation.Status.OFF && !sending && transcript.text.isNotEmpty() -> "마이크 꺼짐"
-                    dictation.hearsNothing -> "아직 알아들은 말이 없습니다. " + when {
-                        dictation.switched -> "기본 음성 인식기로 바꿔 다시 듣습니다(제공 업체로 전송될 수 있음)"
-                        dictation.onDevice -> "다시 듣습니다 · 휴대폰 안에서 인식"
-                        else -> "다시 듣습니다 · 기본 음성 인식기(제공 업체로 전송될 수 있음)"
-                    }
-                    dictation.switched -> "기본 음성 인식기로 바꿨습니다. 음성이 제공 업체로 전송될 수 있음"
-                    dictation.onDevice -> "휴대폰 안에서 인식"
-                    else -> "기본 음성 인식기 사용. 음성이 제공 업체로 전송될 수 있음"
+                    dictation.hearsNothing -> "아직 알아들은 말이 없습니다. 다시 듣습니다"
+                    dictation.switched -> "삼성 인식기가 거부해 기본 인식기로 바꿨습니다"
+                    dictation.stoppedItself && !sending -> "마이크 꺼짐"
+                    else -> ""
                 },
                 listening = dictation.status != Dictation.Status.OFF,
                 failed = dictation.error != null,

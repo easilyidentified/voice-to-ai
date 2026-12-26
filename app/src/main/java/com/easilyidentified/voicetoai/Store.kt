@@ -30,38 +30,20 @@ class Store(context: Context) {
         get() = prefs.getBoolean("lineInset", false)
         set(v) = prefs.edit { putBoolean("lineInset", v) }
 
-    /** False once the phone reported that it has no on-device Korean. */
-    var onDeviceKorean: Boolean
-        get() = prefs.getBoolean("onDeviceKorean", true)
-        set(v) = prefs.edit { putBoolean("onDeviceKorean", v) }
-
     /** Null until the user changes the preselection. */
     var chosenPackages: List<String>?
         get() = prefs.getString("apps", null)?.split('\n')?.filter { it.isNotEmpty() }
         set(v) = prefs.edit { putString("apps", v.orEmpty().joinToString("\n")) }
 
+    /** Version 0.3 also stored AUTO and ON_DEVICE, which are gone. They count as DEFAULT. */
     var recognizerChoice: RecognizerChoice
-        get() = RecognizerChoice.entries.find { it.name == prefs.getString("recognizer", null) } ?: RecognizerChoice.AUTO
-        set(v) = prefs.edit { putString("recognizer", v.name).remove("onDeviceFailed") } // a new choice is a new chance
-
-    var samsungWorked: Boolean
-        get() = prefs.getBoolean("samsungWorked", false)
-        set(v) = prefs.edit { putBoolean("samsungWorked", v) }
+        get() = RecognizerChoice.entries.find { it.name == prefs.getString("recognizer", null) } ?: RecognizerChoice.DEFAULT
+        set(v) = prefs.edit { putString("recognizer", v.name) }
 
     /** Error with which Samsung's recogniser turned this app away, or 0. */
     var samsungRefused: Int
         get() = prefs.getInt("samsungRefused", 0)
         set(v) = prefs.edit { putInt("samsungRefused", v) }
-
-    /** On this phone the on-device recogniser heard sound but gave no words. AUTO then skips it. */
-    var onDeviceFailed: Boolean
-        get() = prefs.getBoolean("onDeviceFailed", false)
-        set(v) = prefs.edit { putBoolean("onDeviceFailed", v) }
-
-    /** Answer of the on-device recogniser about ko-KR, for the log. */
-    var koreanSupport: String
-        get() = prefs.getString("koreanSupport", null) ?: "확인 전"
-        set(v) = prefs.edit { putString("koreanSupport", v) }
 
     /** Callback order of the last uses, oldest first, without any spoken words. Version 0.2 kept one, as "speechLog". */
     var speechLogs: List<String>

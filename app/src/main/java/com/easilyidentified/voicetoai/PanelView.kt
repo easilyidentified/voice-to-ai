@@ -36,7 +36,7 @@ data class PanelState(
     val words: String,
     /** Shown in place of the words while there are none. */
     val placeholder: String,
-    /** One quiet line below the words: a problem, or which recogniser is in use. */
+    /** One quiet line below the words: a problem, else empty. */
     val note: String,
     val listening: Boolean,
     /** Listening stopped because of a fault. */

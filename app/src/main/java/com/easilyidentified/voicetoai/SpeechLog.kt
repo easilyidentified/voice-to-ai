@@ -35,7 +35,7 @@ class SpeechLog(private val context: Context) {
             |$date, 말로 AI $version, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}
             |설치된 인식기: $services
             |휴대폰 설정의 인식기: $chosen
-            |앱 설정: ${store.recognizerChoice}, ${recognizerName(context, false)}, ${recognizerName(context, true)}, ko-KR: ${store.koreanSupport}
+            |앱 설정: ${store.recognizerChoice}, ${recognizerName(context)}
             |${lines.joinToString("\n")}
         """.trimMargin()
         store.speechLogs = (store.speechLogs.dropLast(if (saved) 1 else 0) + text).takeLast(MAX_USES)
